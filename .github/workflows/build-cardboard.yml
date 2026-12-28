@@ -1,0 +1,103 @@
+name: Build APK Cardboard
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: LitchiCore/Artemis-TouchKit
+          ref: 3e511db197aff93f95739c42823d1394a5b2de7d
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Pasang NDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973" "platforms;android-36"
+      - name: Tambahkan pengaturan Cardboard
+        run: |
+          python3 - <<'PY'
+          import pathlib
+
+          def sub(path, old, new):
+              p = pathlib.Path(path)
+              s = p.read_text(encoding="utf-8")
+              assert s.count(old) == 1, f"Tidak cocok: {path}: {old!r}"
+              p.write_text(s.replace(old, new), encoding="utf-8")
+
+          base = "app/src/main/"
+          prefs = base + "java/com/limelight/preferences/PreferenceConfiguration.java"
+          sub(prefs, "    public float convergence_ratio;\n",
+              "    public float convergence_ratio;\n"
+              "    public int vrImageWidthMm;\n"
+              "    public int vrEyeDistanceMm;\n"
+              "    public int vrZoomPercent;\n")
+          sub(prefs, "        config.renderMode = renderModeInt;\n",
+              "        config.renderMode = renderModeInt;\n"
+              "        config.vrImageWidthMm = prefs.getInt(\"vr_image_width_mm\", 60);\n"
+              "        config.vrEyeDistanceMm = prefs.getInt(\"vr_eye_distance_mm\", 63);\n"
+              "        config.vrZoomPercent = prefs.getInt(\"vr_zoom_percent\", 100);\n")
+
+          renderer = base + "java/com/limelight/utils/Stereo3DRenderer.java"
+          sub(renderer,
+          """        GLES20.glViewport(0, 0, viewWidth / 2, viewHeight);
+                  drawEye(dualBubble3dProgram, -parallax, convergence, shift);
+
+                  GLES20.glViewport(viewWidth / 2, 0, viewWidth / 2, viewHeight);
+                  drawEye(dualBubble3dProgram, parallax, convergence, shift);
+          """,
+          """        // Cardboard: ukuran dan jarak gambar dalam milimeter, rasio tetap asli
+                  float pxPerMm = glSurfaceView.getResources().getDisplayMetrics().xdpi / 25.4f;
+                  int distance = Math.min(Math.round(prefConfig.vrEyeDistanceMm * pxPerMm), viewWidth / 2);
+                  int window = Math.min(Math.round(prefConfig.vrImageWidthMm * pxPerMm), distance);
+                  float zoom = prefConfig.vrZoomPercent / 100f;
+                  int imageWidth = Math.round(window * zoom);
+                  int imageHeight = Math.round((float) imageWidth * prefConfig.height / prefConfig.width);
+                  int y = (viewHeight - imageHeight) / 2;
+                  int leftCenter = (viewWidth - distance) / 2;
+                  int rightCenter = leftCenter + distance;
+
+                  GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
+
+                  GLES20.glScissor(leftCenter - window / 2, 0, window, viewHeight);
+                  GLES20.glViewport(leftCenter - imageWidth / 2, y, imageWidth, imageHeight);
+                  drawEye(dualBubble3dProgram, -parallax, convergence, shift);
+
+                  GLES20.glScissor(rightCenter - window / 2, 0, window, viewHeight);
+                  GLES20.glViewport(rightCenter - imageWidth / 2, y, imageWidth, imageHeight);
+                  drawEye(dualBubble3dProgram, parallax, convergence, shift);
+
+                  GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+          """)
+
+          def slider(key, title, summary, default, low, high, unit):
+              return f"""        <com.limelight.preferences.SeekBarPreference
+                      android:key="{key}"
+                      android:title="{title}"
+                      android:summary="{summary}"
+                      android:text="{unit}"
+                      android:defaultValue="{default}"
+                      android:max="{high}"
+                      seekbar:min="{low}"
+                      seekbar:step="1"
+                      app:iconSpaceReserved="false" />
+          """
+
+          sliders = (
+              slider("vr_image_width_mm", "VR: lebar gambar per mata", "Perkecil jika gambar terlalu lebar", 60, 40, 75, "mm")
+              + slider("vr_eye_distance_mm", "VR: jarak gambar kiri-kanan", "Atur sampai bayangan hilang", 63, 50, 80, "mm")
+              + slider("vr_zoom_percent", "VR: zoom", "Di atas 100 gambar lebih besar, sisinya terpotong", 100, 100, 180, "%")
+          )
+          xml = base + "res/xml/preferences.xml"
+          marker = """        <com.limelight.preferences.SeekBarPreference
+                      android:key="parallax_depth\""""
+          sub(xml, marker, sliders + marker)
+          print("Perubahan Cardboard diterapkan")
+          PY
+      - name: Build
+        run: bash ./gradlew assembleNonRoot_gameDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-cardboard
+          path: app/build/outputs/apk/**/*.apk
