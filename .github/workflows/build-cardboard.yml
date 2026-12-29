@@ -88,11 +88,105 @@ jobs:
               slider("vr_image_width_mm", "VR: lebar gambar per mata", "Perkecil jika gambar terlalu lebar", 60, 40, 75, "mm")
               + slider("vr_eye_distance_mm", "VR: jarak gambar kiri-kanan", "Atur sampai bayangan hilang", 63, 50, 80, "mm")
               + slider("vr_zoom_percent", "VR: zoom", "Di atas 100 gambar lebih besar, sisinya terpotong", 100, 100, 180, "%")
+              + slider("vr_gyro_percent", "VR: sensitivitas giroskop", "0 = giroskop mati", 100, 0, 300, "%")
           )
           xml = base + "res/xml/preferences.xml"
           marker = """        <com.limelight.preferences.SeekBarPreference
                       android:key="parallax_depth\""""
           sub(xml, marker, sliders + marker)
+          # Giroskop: gerakan kepala menjadi gerakan mouse
+          java = r"""package com.limelight.utils;
+
+          import android.app.*;
+          import android.content.*;
+          import android.database.Cursor;
+          import android.hardware.*;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.preference.PreferenceManager;
+          import android.view.Surface;
+          import java.lang.reflect.Field;
+
+          public class VrGyro extends ContentProvider implements Application.ActivityLifecycleCallbacks, SensorEventListener {
+              private Activity game;
+              private SensorManager sensors;
+              private Object conn;
+              private float scale, restX, restY;
+              private long last;
+
+              @Override public boolean onCreate() {
+                  ((Application) getContext().getApplicationContext()).registerActivityLifecycleCallbacks(this);
+                  return true;
+              }
+
+              @Override public void onActivityResumed(Activity a) {
+                  if (!a.getClass().getName().equals("com.limelight.Game")) return;
+                  int percent = PreferenceManager.getDefaultSharedPreferences(a).getInt("vr_gyro_percent", 100);
+                  sensors = (SensorManager) a.getSystemService(Context.SENSOR_SERVICE);
+                  Sensor gyro = sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+                  if (percent == 0 || gyro == null) return;
+                  game = a;
+                  conn = null;
+                  last = 0;
+                  scale = percent * 10f;
+                  sensors.registerListener(this, gyro, SensorManager.SENSOR_DELAY_GAME);
+              }
+
+              @Override public void onActivityPaused(Activity a) {
+                  if (a != game) return;
+                  sensors.unregisterListener(this);
+                  game = null;
+                  conn = null;
+              }
+
+              @Override public void onSensorChanged(SensorEvent e) {
+                  float dt = last == 0 ? 0 : (e.timestamp - last) / 1e9f;
+                  last = e.timestamp;
+                  if (game == null || !game.hasWindowFocus() || dt <= 0 || dt > 0.1f) return;
+                  float wx = Math.abs(e.values[0]) < 0.01f ? 0 : e.values[0];
+                  float wy = Math.abs(e.values[1]) < 0.01f ? 0 : e.values[1];
+                  int side = game.getWindowManager().getDefaultDisplay().getRotation() == Surface.ROTATION_270 ? -1 : 1;
+                  restX += -side * wx * dt * scale;
+                  restY += side * wy * dt * scale;
+                  int dx = (int) restX, dy = (int) restY;
+                  if (dx == 0 && dy == 0) return;
+                  restX -= dx;
+                  restY -= dy;
+                  try {
+                      if (conn == null) {
+                          for (Field f : game.getClass().getDeclaredFields()) {
+                              if (f.getType().getName().equals("com.limelight.nvstream.NvConnection")) {
+                                  f.setAccessible(true);
+                                  conn = f.get(game);
+                              }
+                          }
+                      }
+                      if (conn != null) {
+                          conn.getClass().getMethod("sendMouseMove", short.class, short.class)
+                                  .invoke(conn, (short) dx, (short) dy);
+                      }
+                  } catch (Exception ex) {
+                      android.util.Log.e("VrGyro", "Gagal mengirim gerakan", ex);
+                  }
+              }
+
+              @Override public void onAccuracyChanged(Sensor s, int accuracy) {}
+              @Override public void onActivityCreated(Activity a, Bundle b) {}
+              @Override public void onActivityStarted(Activity a) {}
+              @Override public void onActivityStopped(Activity a) {}
+              @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+              @Override public void onActivityDestroyed(Activity a) {}
+              @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
+              @Override public String getType(Uri u) { return null; }
+              @Override public Uri insert(Uri u, ContentValues v) { return null; }
+              @Override public int delete(Uri u, String s, String[] a) { return 0; }
+              @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+          }
+          """
+          pathlib.Path(base + "java/com/limelight/utils/VrGyro.java").write_text(java, encoding="utf-8")
+          sub(base + "AndroidManifest.xml", "</application>",
+              '<provider android:name="com.limelight.utils.VrGyro" '
+              'android:authorities="${applicationId}.vrgyro" android:exported="false" />\n    </application>')
           print("Perubahan Cardboard diterapkan")
           PY
       - name: Build
