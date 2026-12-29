@@ -108,7 +108,8 @@ jobs:
           import java.lang.reflect.Field;
 
           public class VrGyro extends ContentProvider implements Application.ActivityLifecycleCallbacks, SensorEventListener {
-              private Activity game;
+              private volatile Activity game;
+              private android.os.Handler handler;
               private SensorManager sensors;
               private Object conn;
               private float scale, restX, restY;
@@ -116,6 +117,10 @@ jobs:
 
               @Override public boolean onCreate() {
                   ((Application) getContext().getApplicationContext()).registerActivityLifecycleCallbacks(this);
+                  android.os.HandlerThread thread = new android.os.HandlerThread("VrGyro",
+                          android.os.Process.THREAD_PRIORITY_DISPLAY);
+                  thread.start();
+                  handler = new android.os.Handler(thread.getLooper());
                   return true;
               }
 
@@ -129,7 +134,7 @@ jobs:
                   conn = null;
                   last = 0;
                   scale = percent * 10f;
-                  sensors.registerListener(this, gyro, 5000); // 5000 mikrodetik = 200 Hz
+                  sensors.registerListener(this, gyro, 5000, handler); // 5000 mikrodetik = 200 Hz
               }
 
               @Override public void onActivityPaused(Activity a) {
@@ -142,10 +147,11 @@ jobs:
               @Override public void onSensorChanged(SensorEvent e) {
                   float dt = last == 0 ? 0 : (e.timestamp - last) / 1e9f;
                   last = e.timestamp;
-                  if (game == null || !game.hasWindowFocus() || dt <= 0 || dt > 0.1f) return;
+                  Activity a = game;
+                  if (a == null || !a.hasWindowFocus() || dt <= 0 || dt > 0.1f) return;
                   float wx = Math.abs(e.values[0]) < 0.01f ? 0 : e.values[0];
                   float wy = Math.abs(e.values[1]) < 0.01f ? 0 : e.values[1];
-                  int side = game.getWindowManager().getDefaultDisplay().getRotation() == Surface.ROTATION_270 ? -1 : 1;
+                  int side = a.getWindowManager().getDefaultDisplay().getRotation() == Surface.ROTATION_270 ? -1 : 1;
                   restX += -side * wx * dt * scale;
                   restY += side * wy * dt * scale;
                   int dx = (int) restX, dy = (int) restY;
@@ -154,10 +160,10 @@ jobs:
                   restY -= dy;
                   try {
                       if (conn == null) {
-                          for (Field f : game.getClass().getDeclaredFields()) {
+                          for (Field f : a.getClass().getDeclaredFields()) {
                               if (f.getType().getName().equals("com.limelight.nvstream.NvConnection")) {
                                   f.setAccessible(true);
-                                  conn = f.get(game);
+                                  conn = f.get(a);
                               }
                           }
                       }
