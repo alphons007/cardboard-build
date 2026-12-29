@@ -89,6 +89,7 @@ jobs:
               + slider("vr_eye_distance_mm", "VR: jarak gambar kiri-kanan", "Atur sampai bayangan hilang", 63, 50, 80, "mm")
               + slider("vr_zoom_percent", "VR: zoom", "Di atas 100 gambar lebih besar, sisinya terpotong", 100, 100, 180, "%")
               + slider("vr_gyro_percent", "VR: sensitivitas giroskop", "0 = giroskop mati", 100, 0, 300, "%")
+              + slider("vr_gyro_smooth_ms", "VR: penghalus giroskop", "Naikkan jika bergetar, turunkan jika terasa terlambat", 20, 0, 60, "ms")
           )
           xml = base + "res/xml/preferences.xml"
           marker = """        <com.limelight.preferences.SeekBarPreference
@@ -112,7 +113,7 @@ jobs:
               private android.os.Handler handler;
               private SensorManager sensors;
               private Object conn;
-              private float scale, restX, restY;
+              private float scale, restX, restY, smoothX, smoothY, tau;
               private long last;
 
               @Override public boolean onCreate() {
@@ -134,6 +135,8 @@ jobs:
                   conn = null;
                   last = 0;
                   scale = percent * 10f;
+                  tau = PreferenceManager.getDefaultSharedPreferences(a).getInt("vr_gyro_smooth_ms", 20) / 1000f;
+                  smoothX = smoothY = restX = restY = 0;
                   sensors.registerListener(this, gyro, 5000, handler); // 5000 mikrodetik = 200 Hz
               }
 
@@ -152,8 +155,11 @@ jobs:
                   float wx = Math.abs(e.values[0]) < 0.01f ? 0 : e.values[0];
                   float wy = Math.abs(e.values[1]) < 0.01f ? 0 : e.values[1];
                   int side = a.getWindowManager().getDefaultDisplay().getRotation() == Surface.ROTATION_270 ? -1 : 1;
-                  restX += -side * wx * dt * scale;
-                  restY += side * wy * dt * scale;
+                  float k = dt / (tau + dt); // penghalus: makin besar tau, makin halus
+                  smoothX += (wx - smoothX) * k;
+                  smoothY += (wy - smoothY) * k;
+                  restX += -side * smoothX * dt * scale;
+                  restY += side * smoothY * dt * scale;
                   int dx = (int) restX, dy = (int) restY;
                   if (dx == 0 && dy == 0) return;
                   restX -= dx;
