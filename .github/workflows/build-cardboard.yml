@@ -129,7 +129,7 @@ jobs:
                   conn = null;
                   last = 0;
                   scale = percent * 10f;
-                  sensors.registerListener(this, gyro, SensorManager.SENSOR_DELAY_GAME);
+                  sensors.registerListener(this, gyro, 5000); // 5000 mikrodetik = 200 Hz
               }
 
               @Override public void onActivityPaused(Activity a) {
